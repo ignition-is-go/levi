@@ -21,6 +21,7 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
       - uses: dtolnay/rust-toolchain@stable
+      - uses: ignition-is-go/pulse-actions/actions/cleanup-rust-targets@9a22a3c3987bfa13c1619f6bc3ff14de893e35e8
       - uses: Swatinem/rust-cache@v2
 
       - run: cargo install cargo-flux
