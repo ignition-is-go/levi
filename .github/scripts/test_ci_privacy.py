@@ -84,8 +84,13 @@ case "${0##*/}" in
         (( $# > 0 )) || exit 99
         url=${!#}
         if [[ $url == https://api.github.com/meta ]]; then
+            [[ $1 == --disable && $2 == --config && $3 == - ]] || exit 99
+            [[ " $* " != *"$GH_TOKEN"* ]] || exit 99
+            IFS= read -r header
+            [[ $header == "header = \"Authorization: Bearer $GH_TOKEN\"" ]] || exit 99
             printf 'public\n' >> "$CALLS"
-            exit 0
+            printf '%s' "$PUBLIC_STATUS"
+            exit "$PUBLIC_EXIT"
         fi
         if [[ $url == "${PRIVATE_API_URL:-}" ]]; then
             printf 'private-api\n' >> "$CALLS"
@@ -132,16 +137,43 @@ class WorkflowPrivacy(unittest.TestCase):
 
     def execute_gate(self, targets, reachable="", timeout_exit=124):
         return self.execute(private_gate("/dev/tcp/$host/$port", "PRIVATE_TARGETS"),
-                            {"PRIVATE_TARGETS": targets, "REACHABLE": reachable, "TIMEOUT_EXIT": str(timeout_exit)})
+                            {
+                                "PRIVATE_TARGETS": targets, "REACHABLE": reachable,
+                                "TIMEOUT_EXIT": str(timeout_exit), "GH_TOKEN": "test-token",
+                                "PUBLIC_STATUS": "200", "PUBLIC_EXIT": "0",
+                            })
 
     def execute_private_api(self, url, curl_exit):
         script = private_gate('"$PRIVATE_API_URL"', "PRIVATE_API_URL")
-        marker = "https://api.github.com/meta >/dev/null\n"
+        marker = 'if [[ -z "$GH_TOKEN" ]]'
         self.assertIn(marker, script)
-        # Start after the public request so the acceptance job's marker writes
-        # and runner filesystem checks are outside the fixture.
-        tail = "set -euo pipefail\n" + script.split(marker, 1)[1]
-        return self.execute(tail, {"PRIVATE_API_URL": url, "CURL_EXIT": str(curl_exit)})
+        # Leave the runner filesystem checks and marker outside the fixture.
+        tail = "set -euo pipefail\n" + marker + script.split(marker, 1)[1]
+        return self.execute(tail, {
+            "GH_TOKEN": "test-token", "PUBLIC_STATUS": "200", "PUBLIC_EXIT": "0",
+            "PRIVATE_API_URL": url, "CURL_EXIT": str(curl_exit),
+        })
+
+    def test_public_api_requires_authenticated_http_200(self):
+        script = private_gate('"$PRIVATE_API_URL"', "PRIVATE_API_URL")
+        marker = 'if [[ -z "$GH_TOKEN" ]]'
+        probe = "set -euo pipefail\n" + marker + script.split(marker, 1)[1].split(
+            '[[ "$PRIVATE_API_URL"', 1,
+        )[0]
+        for status, exit_code, token, succeeds in (
+            ("200", "0", "test-token", True),
+            ("204", "0", "test-token", False),
+            ("403", "22", "test-token", False),
+            ("000", "28", "test-token", False),
+            ("200", "0", "", False),
+        ):
+            with self.subTest(status=status, exit_code=exit_code, authenticated=bool(token)):
+                result, calls = self.execute(probe, {
+                    "GH_TOKEN": token, "PUBLIC_STATUS": status, "PUBLIC_EXIT": exit_code,
+                })
+                self.assertEqual(result.returncode == 0, succeeds)
+                self.assertEqual(calls, ["public"] if token else [])
+                self.assertNotIn("test-token", result.stdout + result.stderr)
 
     def test_private_api_checks_curl_outcome_without_printing_the_url(self):
         url = "https://test-private.invalid:443/"
@@ -152,7 +184,7 @@ class WorkflowPrivacy(unittest.TestCase):
             with self.subTest(exit_code=exit_code):
                 result, calls = self.execute_private_api(url, exit_code)
                 self.assertEqual(result.returncode == 0, not message)
-                self.assertEqual(calls, ["private-api"])
+                self.assertEqual(calls, ["public", "private-api"])
                 self.assertEqual(result.stdout.strip(), message)
                 self.assertEqual(result.stderr, "")
 
@@ -163,7 +195,7 @@ class WorkflowPrivacy(unittest.TestCase):
             with self.subTest(url=url):
                 result, calls = self.execute_private_api(url, 7)
                 self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(calls, [])
+                self.assertEqual(calls, ["public"])
                 self.assertEqual(result.stdout + result.stderr, "")
 
     def test_blocked_private_network_leaves_public_network_available(self):

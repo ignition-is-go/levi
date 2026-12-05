@@ -17,6 +17,7 @@ jobs:
       - name: Verify runner isolation
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           PRIVATE_API_URL: ${{ secrets.CI_ISOLATION_PRIVATE_API_URL }}
         run: |
           set -euo pipefail
@@ -27,8 +28,14 @@ jobs:
           test ! -e "$marker"
           printf '%s\n' "$GITHUB_RUN_ID" > "$marker"
 
-          curl --fail --silent --show-error --max-time 15 \
-            https://api.github.com/meta >/dev/null
+          if [[ -z "$GH_TOKEN" ]] || ! status=$(
+            printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+              curl --disable --config - --fail --silent --max-time 15 \
+                --output /dev/null --write-out '%{http_code}' https://api.github.com/meta
+          ) || [[ "$status" != 200 ]]; then
+            echo "::error::Public GitHub API probe failed"
+            exit 1
+          fi
 
           [[ "$PRIVATE_API_URL" =~ ^https://[A-Za-z0-9_.-]+:([0-9]{1,5})/$ ]]
           (( 10#${BASH_REMATCH[1]} >= 1 && 10#${BASH_REMATCH[1]} <= 65535 ))

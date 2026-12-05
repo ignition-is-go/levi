@@ -52,6 +52,7 @@ jobs:
 
       - name: Reject private network reachability
         env:
+          GH_TOKEN: ${{ github.token }}
           PRIVATE_TARGETS: ${{ secrets.CI_ISOLATION_PRIVATE_TARGETS }}
         shell: bash
         run: |
@@ -78,8 +79,14 @@ jobs:
             assert_blocked "$host" "$port"
           done <<< "$PRIVATE_TARGETS"
 
-          curl --fail --silent --show-error --max-time 15 \
-            https://api.github.com/meta >/dev/null
+          if [[ -z "$GH_TOKEN" ]] || ! status=$(
+            printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+              curl --disable --config - --fail --silent --max-time 15 \
+                --output /dev/null --write-out '%{http_code}' https://api.github.com/meta
+          ) || [[ "$status" != 200 ]]; then
+            echo "::error::Public GitHub API probe failed"
+            exit 1
+          fi
 
       - name: Reject cross-job persistence
         shell: bash
