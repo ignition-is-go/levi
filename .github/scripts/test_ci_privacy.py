@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -69,28 +68,33 @@ def private_gate(marker, env_name):
 
 # Test destinations are synthetic. The mocks never execute the Bash command
 # passed to timeout or send the request passed to curl.
-MOCK = """import os
-from pathlib import Path
-import sys
-
-command = Path(sys.argv[0]).name
-args = sys.argv[1:]
-with Path(os.environ["CALLS"]).open("a") as calls:
-    if command == "timeout" and args[:3] == ["3", "bash", "-c"] and len(args) == 4:
-        target = args[3].removeprefix("</dev/tcp/")
-        calls.write(target + "\\n")
-        if target == os.environ["REACHABLE"]:
-            sys.exit(0)
-        print(target, file=sys.stderr)
-        sys.exit(int(os.environ["TIMEOUT_EXIT"]))
-    if command == "curl" and args[-1:] == ["https://api.github.com/meta"]:
-        calls.write("public\\n")
-        sys.exit(0)
-    if command == "curl" and args[-1:] == [os.environ.get("PRIVATE_API_URL")]:
-        calls.write("private-api\\n")
-        print(args[-1], file=sys.stderr)
-        sys.exit(int(os.environ["CURL_EXIT"]))
-sys.exit(99)
+MOCK = r"""#!/bin/bash
+case "${0##*/}" in
+    timeout)
+        [[ $# == 4 && $1 == 3 && $2 == bash && $3 == -c && $4 == '</dev/tcp/'* ]] || exit 99
+        target=${4#'</dev/tcp/'}
+        printf '%s\n' "$target" >> "$CALLS"
+        if [[ $target == "$REACHABLE" ]]; then
+            exit 0
+        fi
+        printf '%s\n' "$target" >&2
+        exit "$TIMEOUT_EXIT"
+        ;;
+    curl)
+        (( $# > 0 )) || exit 99
+        url=${!#}
+        if [[ $url == https://api.github.com/meta ]]; then
+            printf 'public\n' >> "$CALLS"
+            exit 0
+        fi
+        if [[ $url == "${PRIVATE_API_URL:-}" ]]; then
+            printf 'private-api\n' >> "$CALLS"
+            printf '%s\n' "$url" >&2
+            exit "$CURL_EXIT"
+        fi
+        ;;
+esac
+exit 99
 """
 
 
@@ -116,7 +120,7 @@ class WorkflowPrivacy(unittest.TestCase):
             root = Path(directory)
             for name in ("timeout", "curl"):
                 mock = root / name
-                mock.write_text(f"#!{sys.executable}\n{MOCK}")
+                mock.write_text(MOCK)
                 mock.chmod(0o700)
             calls = root / "calls"
             result = subprocess.run(
