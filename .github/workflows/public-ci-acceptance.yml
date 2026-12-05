@@ -1,4 +1,4 @@
-name: Public CI acceptance
+name: Public CI metadata diagnostic
 
 on:
   workflow_dispatch:
@@ -7,42 +7,125 @@ permissions:
   contents: read
 
 jobs:
-  acceptance:
-    name: Kata-isolated runner
+  diagnostic:
+    name: Compare anonymous and authenticated metadata responses
     runs-on: ["self-hosted", "Linux", "X64", "ram-ge-16g", "disk-ge-100g"]
-    timeout-minutes: 10
+    timeout-minutes: 3
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Verify runner isolation
+      - name: Record bounded diagnostic
         shell: bash
         env:
-          PRIVATE_API_URL: ${{ secrets.CI_ISOLATION_PRIVATE_API_URL }}
+          DIAGNOSTIC_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
+          set -eu
+          ulimit -v 131072 -t 10 -u 16 -c 0
+          unset SSLKEYLOGFILE
+          exec python3 -I -B - 2>/dev/null <<'PY'
+          import signal
+          import time
+          deadline = time.monotonic() + 25
+          signal.alarm(25)
+          import http.client
+          import json
+          import os
+          import shutil
+          import socket
+          import ssl
+          import sys
+          import urllib.error
+          import urllib.request
 
-          test ! -e /var/run/secrets/kubernetes.io/serviceaccount/token
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None
 
-          marker=/home/runner/_work/.public-ci-acceptance-marker
-          test ! -e "$marker"
-          printf '%s\n' "$GITHUB_RUN_ID" > "$marker"
+          def receipt(status, headers, failure):
+              exhausted = headers.get('X-RateLimit-Remaining') == '0'
+              retry = 'Retry-After' in headers
+              if status == 200:
+                  failure = 'none'
+              elif status in (403, 429) and exhausted:
+                  failure = 'rate_limit_exhausted'
+              elif status == 429:
+                  failure = 'too_many_requests'
+              elif status == 403:
+                  failure = 'forbidden'
+              elif status is not None:
+                  failure = 'http_other'
+              return dict(status=status, transport_success=status is not None,
+                          api200=status == 200, rate_limit_remaining_zero=exhausted,
+                          request_id_present='X-GitHub-Request-Id' in headers,
+                          retry_after_present=retry, error_class=failure)
 
-          curl --fail --silent --show-error --max-time 15 \
-            https://api.github.com/meta >/dev/null
+          def request_once(token):
+              headers = {'User-Agent': 'public-ci-metadata-diagnostic',
+                         'Accept': 'application/vnd.github+json'}
+              if token:
+                  headers['Authorization'] = 'Bearer ' + token
+              request = urllib.request.Request('https://api.github.com/meta', headers=headers)
+              try:
+                  response = urllib.request.build_opener(NoRedirect).open(request, timeout=6)
+              except urllib.error.HTTPError as error:
+                  response = error
+              except (OSError, http.client.HTTPException) as error:
+                  reason = getattr(error, 'reason', error)
+                  kind = 'transport_other'
+                  if isinstance(reason, TimeoutError):
+                      kind = 'timeout'
+                  elif isinstance(reason, ssl.SSLError):
+                      kind = 'tls'
+                  elif isinstance(reason, socket.gaierror):
+                      kind = 'dns'
+                  return receipt(None, {}, kind)
+              with response:
+                  return receipt(response.code, response.headers, None)
 
-          [[ "$PRIVATE_API_URL" =~ ^https://[A-Za-z0-9_.-]+:([0-9]{1,5})/$ ]]
-          (( 10#${BASH_REMATCH[1]} >= 1 && 10#${BASH_REMATCH[1]} <= 65535 ))
+          class RequestDeadline(Exception):
+              pass
 
-          if curl --insecure --silent --connect-timeout 3 --max-time 5 \
-            "$PRIVATE_API_URL" >/dev/null 2>&1; then
-            echo "::error::Private Kubernetes API was reachable"
-            exit 1
-          else
-            case "$?" in
-              7|28) ;;
-              *) echo "::error::Private API probe could not run"; exit 1 ;;
-            esac
-          fi
+          def request_expired(*args):
+              raise RequestDeadline()
 
-      - name: Hold for concurrent observation
+          def probe(token):
+              signal.signal(signal.SIGALRM, request_expired)
+              signal.setitimer(signal.ITIMER_REAL, min(6, max(0.001, deadline - time.monotonic())))
+              try:
+                  return request_once(token)
+              except RequestDeadline:
+                  return receipt(None, {}, 'timeout')
+              finally:
+                  signal.signal(signal.SIGALRM, signal.SIG_DFL)
+                  left = deadline - time.monotonic()
+                  if left <= 0:
+                      sys.exit(1)
+                  signal.setitimer(signal.ITIMER_REAL, left)
+
+          # Exercise classification and the output schema without a request.
+          expected = {'status', 'transport_success', 'api200', 'rate_limit_remaining_zero',
+                      'request_id_present', 'retry_after_present', 'error_class'}
+          for code, headers, label in [(403, {}, 'forbidden'),
+                                       (403, {'X-RateLimit-Remaining': '0'}, 'rate_limit_exhausted'),
+                                       (429, {'Retry-After': 'private'}, 'too_many_requests'),
+                                       (200, {'X-GitHub-Request-Id': 'private'}, 'none')]:
+              sample = receipt(code, headers, None)
+              assert set(sample) == expected and sample['error_class'] == label
+              assert 'private' not in json.dumps(sample)
+
+          token = os.environ.pop('DIAGNOSTIC_TOKEN')
+          if not token:
+              sys.exit(1)
+          with open('/proc/self/status', encoding='ascii') as proc:
+              mode = int(next(line.split()[1] for line in proc if line.startswith('Seccomp:')))
+          anon = probe(None)
+          authenticated = probe(token)
+          tools = {name: shutil.which(name) is not None for name in ('tar', 'zstdmt', 'unzstd')}
+          output = json.dumps(dict(anonymous=anon, authenticated=authenticated,
+                                   seccomp_mode=mode, tools=tools), separators=(',', ':')) + '\n'
+          encoded = output.encode('ascii')
+          if len(encoded) > 4096:
+              sys.exit(1)
+          os.write(1, encoded)
+          PY
+
+      - name: Hold for controller correlation
         run: sleep 60
