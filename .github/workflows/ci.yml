@@ -46,7 +46,7 @@ jobs:
 
   native-cli:
     name: Native CLI
-    uses: ignition-is-go/pulse-actions/.github/workflows/rust-native-build.yml@95efd2c1b73bfbf5d74ceb6b3fe912dc4a32b719
+    uses: ignition-is-go/pulse-actions/.github/workflows/rust-native-build.yml@b3edc659d25fdcd03bccc91bf7ac96a74fde8177
     secrets:
       CI_CACHE_ENDPOINT: ${{ secrets.CI_CACHE_ENDPOINT }}
       CI_CACHE_BUCKET: ${{ secrets.CI_CACHE_BUCKET }}
