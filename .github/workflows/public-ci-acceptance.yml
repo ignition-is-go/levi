@@ -16,9 +16,10 @@ jobs:
 
       - name: Verify runner isolation
         shell: bash
+        env:
+          PRIVATE_API_URL: ${{ secrets.CI_ISOLATION_PRIVATE_API_URL }}
         run: |
           set -euo pipefail
-          uname -a
 
           test ! -e /var/run/secrets/kubernetes.io/serviceaccount/token
 
@@ -29,10 +30,18 @@ jobs:
           curl --fail --silent --show-error --max-time 15 \
             https://api.github.com/meta >/dev/null
 
+          [[ "$PRIVATE_API_URL" =~ ^https://[A-Za-z0-9_.-]+:([0-9]{1,5})/$ ]]
+          (( 10#${BASH_REMATCH[1]} >= 1 && 10#${BASH_REMATCH[1]} <= 65535 ))
+
           if curl --insecure --silent --connect-timeout 3 --max-time 5 \
-            https://192.168.1.159:6443/ >/dev/null 2>&1; then
+            "$PRIVATE_API_URL" >/dev/null 2>&1; then
             echo "::error::Private Kubernetes API was reachable"
             exit 1
+          else
+            case "$?" in
+              7|28) ;;
+              *) echo "::error::Private API probe could not run"; exit 1 ;;
+            esac
           fi
 
       - name: Hold for concurrent observation
