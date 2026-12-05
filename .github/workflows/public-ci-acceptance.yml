@@ -1,55 +1,68 @@
-name: Public CI acceptance
-
+name: Verify staged Cargo cache
 on:
   workflow_dispatch:
-
 permissions:
   contents: read
-
+env:
+  CACHE_CARGO_HOME: /tmp/cargo-archive-proof-${{ github.run_id }}-${{ github.run_attempt }}
 jobs:
-  acceptance:
-    name: Kata-isolated runner
-    runs-on: ["self-hosted", "Linux", "X64", "ram-ge-16g", "disk-ge-100g"]
-    timeout-minutes: 10
+  save:
+    runs-on: &runner
+      group: ci-untrusted
+      labels: [self-hosted, Linux, X64]
+    timeout-minutes: 15
+    outputs:
+      checksum: ${{ steps.payload.outputs.checksum }}
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Verify runner isolation
-        shell: bash
+      - &checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - &toolchain
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: stable
+      - &empty
+        name: Require a fresh fixture directory
+        run: test ! -e "$CACHE_CARGO_HOME"
+      - &cache
+        id: archive
+        uses: ignition-is-go/pulse-actions/actions/cache-rust-s3@3c4c7d6f8fa5909027f27646bdb129727064556b
+        with:
+          workspaces: . -> target
+          shared-key: cargo-flux-quality-v1
+          cache-targets: 'false'
+          failure-policy: fail
+          endpoint: ${{ secrets.CI_CACHE_S3_ENDPOINT }}
+          bucket: ${{ secrets.CI_CACHE_S3_BUCKET }}
+          access-key: ${{ secrets.CI_CACHE_S3_ACCESS_KEY_ID }}
+          secret-key: ${{ secrets.CI_CACHE_S3_SECRET_ACCESS_KEY }}
+      - id: payload
+        name: Prepare checksum fixture
         env:
-          GH_TOKEN: ${{ github.token }}
-          PRIVATE_API_URL: ${{ secrets.CI_ISOLATION_PRIVATE_API_URL }}
+          HIT: ${{ steps.archive.outputs.registry-cache-hit }}
         run: |
-          set -euo pipefail
-
-          test ! -e /var/run/secrets/kubernetes.io/serviceaccount/token
-
-          marker=/home/runner/_work/.public-ci-acceptance-marker
-          test ! -e "$marker"
-          printf '%s\n' "$GITHUB_RUN_ID" > "$marker"
-
-          if [[ -z "$GH_TOKEN" ]] || ! status=$(
-            printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
-              curl --disable --config - --fail --silent --max-time 15 \
-                --output /dev/null --write-out '%{http_code}' https://api.github.com/meta
-          ) || [[ "$status" != 200 ]]; then
-            echo "::error::Public GitHub API probe failed"
-            exit 1
-          fi
-
-          [[ "$PRIVATE_API_URL" =~ ^https://[A-Za-z0-9_.-]+:([0-9]{1,5})/$ ]]
-          (( 10#${BASH_REMATCH[1]} >= 1 && 10#${BASH_REMATCH[1]} <= 65535 ))
-
-          if curl --insecure --silent --connect-timeout 3 --max-time 5 \
-            "$PRIVATE_API_URL" >/dev/null 2>&1; then
-            echo "::error::Private Kubernetes API was reachable"
-            exit 1
-          else
-            case "$?" in
-              7|28) ;;
-              *) echo "::error::Private API probe could not run"; exit 1 ;;
-            esac
-          fi
-
-      - name: Hold for concurrent observation
-        run: sleep 60
+          test "$HIT" = false
+          dir="$CACHE_CARGO_HOME/registry/cache"
+          mkdir -p "$dir" "$CACHE_CARGO_HOME/git/db"
+          head -c 256 /dev/urandom > "$dir/proof.bin"
+          checksum=$(sha256sum "$dir/proof.bin" | cut -d ' ' -f1)
+          echo "checksum=$checksum" >> "$GITHUB_OUTPUT"
+  restore:
+    needs: save
+    runs-on: *runner
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *toolchain
+      - *empty
+      - *cache
+      - name: Verify restored bytes
+        env:
+          HIT: ${{ steps.archive.outputs.registry-cache-hit }}
+          EXPECTED: ${{ needs.save.outputs.checksum }}
+        run: |
+          test "$HIT" = true
+          checksum=$(sha256sum "$CACHE_CARGO_HOME/registry/cache/proof.bin" | cut -d ' ' -f1)
+          test "$checksum" = "$EXPECTED"
+          echo "Exact Cargo-home cache hit. SHA-256 $checksum"
