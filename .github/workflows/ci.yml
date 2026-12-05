@@ -31,7 +31,7 @@ jobs:
       - run: python3 .github/scripts/test_ci_privacy.py
 
   check:
-    uses: ignition-is-go/pulse-actions/.github/workflows/cargo-flux-quality.yml@9c5252c65b0b87b179491def6b29f6f41b5effee
+    uses: ignition-is-go/pulse-actions/.github/workflows/cargo-flux-quality.yml@3c4c7d6f8fa5909027f27646bdb129727064556b
     secrets:
       CI_CACHE_ENDPOINT: ${{ secrets.CI_CACHE_S3_ENDPOINT }}
       CI_CACHE_BUCKET: ${{ secrets.CI_CACHE_S3_BUCKET }}
