@@ -17,7 +17,7 @@ jobs:
     if: inputs.pool == 'ci-public-linux-ephemeral'
     runs-on: &runner
       group: ${{ inputs.pool }}
-      labels: [self-hosted, Linux, X64]
+      labels: pulse-ci-public-linux-ephemeral
     timeout-minutes: 15
     outputs:
       checksum: ${{ steps.payload.outputs.checksum }}
