@@ -48,11 +48,20 @@ impl Drop for HubSession {
 }
 
 pub fn ws_url(addr: &str) -> String {
-    let base = if addr.starts_with("ws://") || addr.starts_with("wss://") {
-        addr.trim_end_matches('/').to_string()
+    let trimmed = addr.trim().trim_end_matches('/');
+    let base = if trimmed.starts_with("ws://") || trimmed.starts_with("wss://") {
+        trimmed.to_string()
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix("https://") {
+        format!("wss://{rest}")
     } else {
-        format!("ws://{}", addr.trim_end_matches('/'))
+        format!("ws://{trimmed}")
     };
+    let base = base
+        .strip_suffix("/myko/mcp")
+        .or_else(|| base.strip_suffix("/myko"))
+        .unwrap_or(&base);
     format!("{base}/myko")
 }
 
@@ -218,4 +227,30 @@ impl HubSession {
     /// letting the session fall out of scope — `Drop` does the work, so the
     /// error paths that never reach here are covered too.
     pub fn close(self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ws_url;
+
+    #[test]
+    fn ws_url_normalizes_host_and_scheme_forms() {
+        assert_eq!(
+            ws_url("levi-hub.levi.svc.cluster.local:7377"),
+            "ws://levi-hub.levi.svc.cluster.local:7377/myko"
+        );
+        assert_eq!(ws_url("ws://localhost:7377/"), "ws://localhost:7377/myko");
+        assert_eq!(
+            ws_url("wss://levi.example.com/myko"),
+            "wss://levi.example.com/myko"
+        );
+        assert_eq!(
+            ws_url("http://levi-hub.levi.svc.cluster.local:7377/myko/mcp"),
+            "ws://levi-hub.levi.svc.cluster.local:7377/myko"
+        );
+        assert_eq!(
+            ws_url("https://levi.example.com/myko/mcp/"),
+            "wss://levi.example.com/myko"
+        );
+    }
 }

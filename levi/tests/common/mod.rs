@@ -142,6 +142,7 @@ impl TestRepo {
         // sibling checkouts; tests fabricate their own).
         cmd.env("LEVI_CONFIG", self.path().join("levi-test-config.toml"));
         cmd.env("LEVI_STATE_DIR", self.path().join("levi-test-state"));
+        cmd.env_remove("LEVI_HUB");
         cmd
     }
 
@@ -153,6 +154,7 @@ impl TestRepo {
         cmd.current_dir(cwd).args(args);
         cmd.env("LEVI_CONFIG", self.path().join("levi-test-config.toml"));
         cmd.env("LEVI_STATE_DIR", self.path().join("levi-test-state"));
+        cmd.env_remove("LEVI_HUB");
         cmd
     }
 

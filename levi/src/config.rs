@@ -1,7 +1,9 @@
 //! Configuration. Repo-level settings live in `<repo>/.levi/config.toml`
 //! (committed with the repo, so onboarding is one clone away); user-global
 //! fallback is `~/.config/levi/config.toml` (path overridable via
-//! `LEVI_CONFIG`, used by tests).
+//! `LEVI_CONFIG`, used by tests). `LEVI_HUB` overrides `[hub] address` for
+//! environments (such as isolated cluster guests) that reach the hub over a
+//! different address than the repo's committed default.
 //!
 //! ```toml
 //! [hub]
@@ -42,7 +44,7 @@ impl LeviConfig {
             .map(FileConfig::load)
             .unwrap_or_default();
         LeviConfig {
-            hub: repo_cfg.hub.or(global_cfg.hub),
+            hub: env_hub_override().or(repo_cfg.hub).or(global_cfg.hub),
             remote: repo_cfg
                 .remote
                 .or(global_cfg.remote)
@@ -57,6 +59,13 @@ impl LeviConfig {
                 .unwrap_or(300),
         }
     }
+}
+
+fn env_hub_override() -> Option<String> {
+    std::env::var("LEVI_HUB")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 fn global_config_path() -> Option<PathBuf> {
