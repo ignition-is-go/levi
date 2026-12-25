@@ -68,3 +68,59 @@ fn explicit_close_still_works() {
         session.close();
     });
 }
+
+#[test]
+fn levi_hub_env_overrides_repo_config_for_sync() {
+    let hub = start_hub_exclusive();
+    let repo = common::TestRepo::new();
+    // Point committed repo config at an unreachable host; LEVI_HUB must win.
+    let levi_dir = repo.path().join(".levi");
+    std::fs::create_dir_all(&levi_dir).unwrap();
+    std::fs::write(
+        levi_dir.join("config.toml"),
+        "[hub]\naddress = \"unreachable.invalid:7377\"\n",
+    )
+    .unwrap();
+    repo.init();
+    repo.levi_ok(&["add", "reachable via env override"]);
+
+    let out = repo
+        .levi_syncing(repo.path().to_path_buf(), &["sync", "--no-git"])
+        .env("LEVI_HUB", format!("127.0.0.1:{}", hub.port))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "expected sync via LEVI_HUB override to succeed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Also verify http://.../myko/mcp form works directly in LEVI_HUB.
+    let list = repo
+        .levi_syncing(
+            repo.path().to_path_buf(),
+            &["ls", "--all-projects", "--json"],
+        )
+        .env(
+            "LEVI_HUB",
+            format!("http://127.0.0.1:{}/myko/mcp", hub.port),
+        )
+        .output()
+        .unwrap();
+    assert!(
+        list.status.success(),
+        "expected ls --all-projects via http LEVI_HUB to succeed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&list.stdout),
+        String::from_utf8_lossy(&list.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert!(
+        parsed["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|task| task["title"] == "reachable via env override"),
+        "expected synced task from hub, got: {parsed}"
+    );
+}
